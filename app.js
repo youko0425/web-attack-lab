@@ -121,7 +121,7 @@ function initSqli() {
 function initXss() {
   var root = document.getElementById("xss-sim");
   if (!root) return;
-  var me = "claude_test";
+  var me = "attacker";
   var current, board, stolen;
   var victim = {
     user: "victim",
