@@ -253,25 +253,67 @@ function initXss() {
 function initSsti() {
   var root = document.getElementById("ssti-sim");
   if (!root) return;
-  var fs = {
-    "surprise.txt": "FLAG{ssti_rce_demo_2026}",
-    "app.py": "from flask import Flask, request, render_template_string\n# ... debug=True"
+
+  // 模擬目標主機的檔案系統，可被 touch / mkdir 改動，ls / cat 會反映變化
+  var files, dirs;
+  files = {
+    "surprise.txt": "祝您有美好的一天！",
+    "app.py": "from flask import Flask, request, render_template_string\napp = Flask(__name__)\n\n@app.route('/')\ndef index():\n    name = request.args.get('input', '')\n    return render_template_string('Hello ' + name)\n\napp.run(host='0.0.0.0', port=5000, debug=True)"
   };
-  function shell(cmd) {
-    cmd = cmd.trim();
-    if (cmd === "whoami") return "esam-lab\\student";
-    if (cmd === "id") return "uid=1000(student) gid=1000(student)";
-    if (cmd === "hostname") return "esam-lab-vm";
-    if (/^ls(\s|$)/.test(cmd)) return [".", "..", "app.py", "surprise.txt", "templates"].join("\n");
-    var m = cmd.match(/^cat\s+(\S+)/);
-    if (m) return fs[m[1]] !== undefined ? fs[m[1]] : "cat: " + m[1] + ": No such file";
-    return cmd + ": command not found";
+  dirs = ["templates"];
+  var cwd = "/home/student/app";
+
+  function base(p) { return p.replace(/\/+$/, "").split("/").pop(); }
+  function listNames(all) {
+    var names = dirs.concat(Object.keys(files)).sort();
+    return (all ? [".", ".."] : []).concat(names);
+  }
+
+  function shell(raw) {
+    var cmd = raw.trim();
+    if (!cmd) return "";
+    var argv = cmd.split(/\s+/), c = argv[0], args = argv.slice(1);
+    switch (c) {
+      case "whoami": return "student";
+      case "id": return "uid=1000(student) gid=1000(student) groups=1000(student)";
+      case "hostname": return "esam-lab-vm";
+      case "pwd": return cwd;
+      case "uname": return args.indexOf("-a") >= 0 ? "Linux esam-lab-vm 5.15.0-esam #1 SMP x86_64 GNU/Linux" : "Linux";
+      case "date": return new Date().toString();
+      case "echo": return args.join(" ");
+      case "ls":
+        return listNames(args.some(function (a) { return /^-\w*a/.test(a); })).join("\n");
+      case "cat": {
+        if (!args.length) return "cat: 缺少檔名";
+        var f = base(args[0]);
+        return files[f] !== undefined ? files[f] : "cat: " + args[0] + ": No such file or directory";
+      }
+      case "touch": {
+        if (!args.length) return "touch: 缺少檔名";
+        args.forEach(function (a) { var f = base(a); if (f && files[f] === undefined && dirs.indexOf(f) < 0) files[f] = ""; });
+        return "";
+      }
+      case "mkdir": {
+        if (!args.length) return "mkdir: 缺少資料夾名";
+        var msg = [];
+        args.forEach(function (a) {
+          var d = base(a); if (!d) return;
+          if (dirs.indexOf(d) >= 0 || files[d] !== undefined) msg.push("mkdir: 無法建立 '" + d + "'：已存在");
+          else dirs.push(d);
+        });
+        return msg.join("\n");
+      }
+      case "rm": case "rmdir": return c + ": 課堂沙盒已停用刪除指令，請勿刪除靶機檔案";
+      case "sudo": return "sudo: 課堂沙盒未開放 sudo";
+      case "passwd": return "passwd: 課堂沙盒未開放修改密碼";
+      default: return c + ": command not found";
+    }
   }
   function evalTemplate(input) {
     if (!/\{\{[\s\S]*\}\}/.test(input)) return { echo: true, val: input };
     var expr = input.replace(/^[\s\S]*?\{\{\s*/, "").replace(/\s*\}\}[\s\S]*$/, "");
     var m;
-    if (m = expr.match(/popen\(\s*'([^']*)'\s*\)/)) return { val: shell(m[1]) };
+    if (m = expr.match(/popen\(\s*(['"])([\s\S]*?)\1\s*\)/)) return { val: shell(m[2]) };
     if (m = expr.match(/^(\d+)\s*\*\s*'(\d+)'$/)) return { val: m[2].repeat(parseInt(m[1], 10)) };
     if (m = expr.match(/^(\d+)\s*\*\s*(\d+)$/)) return { val: String(parseInt(m[1], 10) * parseInt(m[2], 10)) };
     if (/^request$/.test(expr)) return { val: "<Request 'http://esam-lab/' [GET]>" };
